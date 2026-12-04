@@ -895,8 +895,8 @@ async function armarEnvio() {
   const b = calcularPresupuesto();
   const text = `Presupuesto ${CONFIG.empresa} — Total ${fmt(b.total)} ${conIva ? 'c/IVA' : 's/IVA'}`;
   const puede = files => navigator.canShare && navigator.canShare({ files });
-  // Si el .json no se puede, va .csv (el widget de Zoho acepta los dos); último recurso, solo el PDF
-  const opciones = [[pdf, archivoZoho('json')], [pdf, archivoZoho('csv')], [pdf]]
+  // PDF + .csv para Zoho; si el navegador no acepta el .csv, solo el PDF (y el .csv se descarga)
+  const opciones = [[pdf, archivoZoho()], [pdf]]
     .filter(puede).map(files => ({ files, title: nombrePDF(), text }));
   listo = { clave, opciones, doc };
   return listo;
@@ -937,7 +937,7 @@ async function compartirPDF() {
     // El navegador no comparte archivos (PC sin menú Compartir): se descargan y se abre WhatsApp
     env.doc.save(nombrePDF());
     setTimeout(() => bajarArchivo(archivoZoho()), 400);
-    toast('PDF y archivo de Zoho descargados. Adjuntá los dos en el chat de WhatsApp 📎');
+    toast('PDF y archivo de Zoho (.csv) descargados. Adjuntá los dos en el chat de WhatsApp 📎');
     setTimeout(() => open('https://wa.me/?text=' + encodeURIComponent(env.opciones[0]?.text || CONFIG.empresa), '_blank'), 1200);
   } catch (e) {
     setShareLabel(SHARE_LABEL);
@@ -1006,12 +1006,8 @@ async function descargarLista() {
 // ============================================================
 function datosZoho() {
   const d = new Date(), z = n => String(n).padStart(2, "0");
-  const items = calcularPresupuesto().items.filter(i => i.p.precio).map(i => {
-    const it = { codigo: i.p.codigo, detalle: i.p.nombre, cantidad: i.qty, precio: r2(i.p.precio * (1 - dto / 100)) };
-    const iva = r2((i.p.iva - 1) * 100);
-    if (iva !== 21) it.iva = iva;   // solo en los productos que no son 21%
-    return it;
-  });
+  const items = calcularPresupuesto().items.filter(i => i.p.precio)
+    .map(i => ({ codigo: i.p.codigo, detalle: i.p.nombre, cantidad: i.qty, precio: r2(i.p.precio * (1 - dto / 100)) }));
   return {
     presupuesto: `PRES-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`,
     fecha: `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`,
@@ -1019,11 +1015,9 @@ function datosZoho() {
     items,
   };
 }
-// Versión .json (la principal) y .csv (para los celulares que no dejan compartir .json)
-function archivoZoho(formato = "json") {
+// Archivo .csv para importar en Zoho: codigo,detalle,cantidad,precio (unitario c/IVA con descuento)
+function archivoZoho() {
   const z = datosZoho();
-  if (formato === "json")
-    return new File([JSON.stringify(z, null, 2)], z.presupuesto + ".json", { type: "application/json" });
   const limpio = t => String(t).replace(/[",;\r\n]+/g, " ").trim();
   const csv = ["codigo,detalle,cantidad,precio", ...z.items.map(i => [limpio(i.codigo), limpio(i.detalle), i.cantidad, i.precio].join(","))].join("\r\n");
   return new File([csv], z.presupuesto + ".csv", { type: "text/csv" });
