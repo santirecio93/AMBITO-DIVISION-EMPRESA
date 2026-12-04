@@ -332,7 +332,8 @@
     <div class="cart-disclaimer">Presupuesto orientativo. Precios sujetos a confirmación y disponibilidad de stock.</div>
     <button class="cart-send-btn" id="shareBtn" onclick="compartirPDF()"><svg viewBox="0 0 24 24" id="waIcon2"></svg>Compartir PDF por WhatsApp</button>
     <div class="cart-actions">
-      <button class="cart-sec-btn" onclick="descargarPDF()">⬇ Descargar PDF</button>
+      <button class="cart-sec-btn" onclick="descargarPDF()">⬇ PDF</button>
+      <button class="cart-sec-btn" onclick="descargarPresupuesto()">⬇ Excel</button>
       <button class="cart-sec-btn hidden" id="sendVendBtn" onclick="enviarAlVendedor()">Enviar al vendedor</button>
     </div>
   </div>
@@ -712,7 +713,7 @@ function restaurarCarrito() {
   updateBadge();
 }
 const updateBadge = () => { $('cartBadge').textContent = Object.values(cart).reduce((s, c) => s + c.qty, 0); guardarCarrito(); };
-function openCart() { renderCart(); cargarPDF().catch(() => {}); logoComoPNG(); $('cartOverlay').style.display = 'block'; $('cartPanel').style.display = 'flex'; document.querySelector('.fab-group').style.visibility = 'hidden'; document.body.style.overflow = 'hidden'; }
+function openCart() { renderCart(); pendiente = null; cargarPDF().catch(() => {}); logoComoPNG(); $('cartOverlay').style.display = 'block'; $('cartPanel').style.display = 'flex'; document.querySelector('.fab-group').style.visibility = 'hidden'; document.body.style.overflow = 'hidden'; }
 function closeCart() { $('cartOverlay').style.display = 'none'; $('cartPanel').style.display = 'none'; document.querySelector('.fab-group').style.visibility = ''; document.body.style.overflow = ''; }
 function clearCart() { const cods = Object.keys(cart); for (const k of cods) delete cart[k]; updateBadge(); renderCart(); cods.forEach(refreshCard); }
 function changeQty(cod, d) { if (cart[cod]) listQty(cod, d); }
@@ -748,7 +749,6 @@ function renderCart() {
   $('cartDtoLine').innerHTML = b.totalLista - b.total > 0.5 ? `<span>${etiquetaDto()}</span><span>−${fmt(b.totalLista - b.total)}</span>` : '';
   $('cartTotalLabel').textContent = 'Total ' + (conIva ? 'c/IVA' : 's/IVA');
   $('cartTotalValue').textContent = fmt(b.total);
-  prepararEnvio();
 }
 
 function textoPresupuesto() {
@@ -874,71 +874,44 @@ async function generarPDF() {
 
 async function descargarPDF() {
   if (!Object.keys(cart).length) return;
-  try { (await generarPDF()).save(nombrePDF()); setTimeout(() => bajarArchivo(archivoZoho()), 400); }
+  try { (await generarPDF()).save(nombrePDF()); }
   catch (e) { toast('No se pudo generar el PDF. Revisá tu conexión.'); }
 }
 
-// Comparte el PDF + el archivo de Zoho: abre el menú "Compartir" (elegís WhatsApp y el contacto).
-// Los archivos se arman ANTES del toque (al abrir/cambiar el presupuesto), porque el navegador
-// solo deja abrir el menú si se llama en el momento del toque.
+// Comparte el PDF: en el celular abre el menú "Compartir" (elegís WhatsApp y el contacto).
+// Si el navegador no puede compartir archivos, lo descarga y abre WhatsApp para adjuntarlo.
 const SHARE_LABEL = 'Compartir PDF por WhatsApp';
-let pendiente = null;   // { opciones, i }: lo que se comparte en el próximo toque
-let listo = null;       // { clave, opciones, doc } armado de antemano
-let armando = null, timerEnvio = null;
+let pendiente = null;   // PDF ya generado, esperando un segundo toque (iPhone)
 const setShareLabel = t => { $('shareBtn').lastChild.textContent = t; };
-const claveEnvio = () => JSON.stringify([Object.values(cart).map(c => [c.p.codigo, c.qty]), dto, conIva, cliente && cliente.cuit, new Date().toDateString()]);
-
-async function armarEnvio() {
-  const clave = claveEnvio();
-  const doc = await generarPDF();
-  const pdf = new File([doc.output('blob')], nombrePDF(), { type: 'application/pdf' });
-  const b = calcularPresupuesto();
-  const text = `Presupuesto ${CONFIG.empresa} — Total ${fmt(b.total)} ${conIva ? 'c/IVA' : 's/IVA'}`;
-  const puede = files => navigator.canShare && navigator.canShare({ files });
-  // PDF + .csv para Zoho; si el navegador no acepta el .csv, solo el PDF (y el .csv se descarga)
-  const opciones = [[pdf, archivoZoho()], [pdf]]
-    .filter(puede).map(files => ({ files, title: nombrePDF(), text }));
-  listo = { clave, opciones, doc };
-  return listo;
-}
-function prepararEnvio() {
-  clearTimeout(timerEnvio); listo = null; pendiente = null;
-  if ($('shareBtn')) setShareLabel(SHARE_LABEL);
-  if (!Object.keys(cart).length || !navigator.share) return;
-  timerEnvio = setTimeout(() => { armando = armarEnvio().catch(() => null); }, 300);
-}
-
-function compartirYa(opciones, i, demorado = false) {
-  const data = opciones[i];
-  navigator.share(data).then(() => {
-    if (data.files.length === 1) { bajarArchivo(archivoZoho()); toast('El archivo de Zoho se descargó: mandalo también por WhatsApp'); }
-  }).catch(e => {
-    if (e.name === 'AbortError') return;
-    // No dejó compartir: en el próximo toque probamos la siguiente opción
-    // si se armó después del toque, el navegador lo frena por tiempo: se reintenta lo mismo
-    pendiente = { opciones, i: demorado && e.name === 'NotAllowedError' ? i : i + 1 };
-    if (pendiente.i < opciones.length) setShareLabel('Listo — tocá de nuevo para compartir');
-    else { pendiente = null; setShareLabel(SHARE_LABEL); toast('Este navegador no deja compartir. Usá "Descargar PDF".'); }
-  });
-}
 
 async function compartirPDF() {
   if (!Object.keys(cart).length) return;
-  if (pendiente) { const { opciones, i } = pendiente; setShareLabel(SHARE_LABEL); pendiente = null; return compartirYa(opciones, i); }
-  if (listo && listo.clave === claveEnvio() && listo.opciones.length) return compartirYa(listo.opciones, 0);
-  // Todavía no estaba listo: lo armamos ahora (puede pedir un segundo toque)
+  // Segundo toque: el PDF ya está listo, se comparte en el acto
+  if (pendiente) {
+    const p = pendiente; pendiente = null; setShareLabel(SHARE_LABEL);
+    try { await navigator.share(p); } catch (e) {}
+    return;
+  }
   const btn = $('shareBtn');
   btn.disabled = true; setShareLabel('Generando PDF...');
   try {
-    clearTimeout(timerEnvio);
-    const env = await armarEnvio();
+    const doc = await generarPDF();
+    const file = new File([doc.output('blob')], nombrePDF(), { type: 'application/pdf' });
+    const b = calcularPresupuesto();
+    const texto = `Presupuesto ${CONFIG.empresa} — Total ${fmt(b.total)} ${conIva ? 'c/IVA' : 's/IVA'}`;
+    const data = { files: [file], title: nombrePDF(), text: texto };
     setShareLabel(SHARE_LABEL);
-    if (env.opciones.length) return compartirYa(env.opciones, 0, true);
-    // El navegador no comparte archivos (PC sin menú Compartir): se descargan y se abre WhatsApp
-    env.doc.save(nombrePDF());
-    setTimeout(() => bajarArchivo(archivoZoho()), 400);
-    toast('PDF y archivo de Zoho (.csv) descargados. Adjuntá los dos en el chat de WhatsApp 📎');
-    setTimeout(() => open('https://wa.me/?text=' + encodeURIComponent(env.opciones[0]?.text || CONFIG.empresa), '_blank'), 1200);
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share(data); }
+      catch (e) {
+        if (e.name === 'NotAllowedError') { pendiente = data; setShareLabel('PDF listo — tocá para compartir'); }
+        else if (e.name !== 'AbortError') throw e;
+      }
+    } else {
+      doc.save(nombrePDF());
+      toast('PDF descargado. Adjuntalo en el chat de WhatsApp 📎');
+      setTimeout(() => open('https://wa.me/?text=' + encodeURIComponent(texto + ' (te adjunto el PDF)'), '_blank'), 800);
+    }
   } catch (e) {
     setShareLabel(SHARE_LABEL);
     toast('No se pudo generar el PDF. Revisá tu conexión.');
@@ -1000,33 +973,31 @@ async function descargarLista() {
   }
 }
 
-// ============================================================
-// Archivo para crear la Orden de Venta en Zoho (viaja siempre junto con el PDF)
-// precio = unitario CON IVA y con el descuento aplicado, sin importar el selector c/IVA - s/IVA
-// ============================================================
-function datosZoho() {
-  const d = new Date(), z = n => String(n).padStart(2, "0");
-  const items = calcularPresupuesto().items.filter(i => i.p.precio)
-    .map(i => ({ codigo: i.p.codigo, detalle: i.p.nombre, cantidad: i.qty, precio: r2(i.p.precio * (1 - dto / 100)) }));
-  return {
-    presupuesto: `PRES-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`,
-    fecha: `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`,
-    iva: 21,
-    items,
-  };
-}
-// Archivo .csv para importar en Zoho: codigo,detalle,cantidad,precio (unitario c/IVA con descuento)
-function archivoZoho() {
-  const z = datosZoho();
-  const limpio = t => String(t).replace(/[",;\r\n]+/g, " ").trim();
-  const csv = ["codigo,detalle,cantidad,precio", ...z.items.map(i => [limpio(i.codigo), limpio(i.detalle), i.cantidad, i.precio].join(","))].join("\r\n");
-  return new File([csv], z.presupuesto + ".csv", { type: "text/csv" });
-}
-function bajarArchivo(file) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(file); a.download = file.name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+async function descargarPresupuesto() {
+  const b = calcularPresupuesto();
+  if (!b.items.length) return;
+  try {
+    const X = await cargarXLSX();
+    const iva = conIva ? 'c/IVA' : 's/IVA';
+    const filas = [
+      [`Presupuesto — ${CONFIG.empresa}`],
+      [`Fecha: ${new Date().toLocaleDateString('es-AR')}`, '', '', `Precios ${iva}`, hayDescuento() ? etiquetaDto() : ''],
+      cliente ? [`Cliente: ${cliente.nombre}`, `CUIT ${cuitFmt(cliente.cuit)}`] : [],
+      [],
+      ['Código', 'Detalle', 'Cantidad', `Precio unitario ${iva}`, `Subtotal ${iva}`],
+      ...b.items.map(i => [i.p.codigo, i.p.nombre, i.qty, i.p.precio ? r2(i.unit) : 'Consultar', i.p.precio ? r2(i.sub) : 'Consultar']),
+      [],
+    ];
+    if (b.totalLista - b.total > 0.5) filas.push(['', '', '', 'Subtotal lista', r2(b.totalLista)], ['', '', '', etiquetaDto(), -r2(b.totalLista - b.total)]);
+    filas.push(['', '', '', 'TOTAL', r2(b.total)], [], ['Presupuesto orientativo. Precios sujetos a confirmación y disponibilidad de stock.']);
+    const ws = X.utils.aoa_to_sheet(filas);
+    ws['!cols'] = [{ wch: 10 }, { wch: 55 }, { wch: 10 }, { wch: 22 }, { wch: 18 }];
+    const wb = X.utils.book_new();
+    X.utils.book_append_sheet(wb, ws, 'Presupuesto');
+    X.writeFile(wb, `Presupuesto Ambito ${fechaArchivo()}.xlsx`);
+  } catch (e) {
+    toast('No se pudo generar el Excel. Revisá tu conexión.');
+  }
 }
 
 // ============================================================
