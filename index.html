@@ -332,9 +332,7 @@
     <div class="cart-disclaimer">Presupuesto orientativo. Precios sujetos a confirmación y disponibilidad de stock.</div>
     <button class="cart-send-btn" id="shareBtn" onclick="compartirPDF()"><svg viewBox="0 0 24 24" id="waIcon2"></svg>Compartir PDF por WhatsApp</button>
     <div class="cart-actions">
-      <button class="cart-sec-btn" onclick="descargarPDF()">⬇ PDF</button>
-      <button class="cart-sec-btn" onclick="descargarPresupuesto()">⬇ Excel</button>
-      <button class="cart-sec-btn" onclick="descargarZoho()" title="Archivo para crear la Orden de Venta en Zoho">⬇ Zoho</button>
+      <button class="cart-sec-btn" onclick="descargarPDF()">⬇ Descargar PDF</button>
       <button class="cart-sec-btn hidden" id="sendVendBtn" onclick="enviarAlVendedor()">Enviar al vendedor</button>
     </div>
   </div>
@@ -875,7 +873,7 @@ async function generarPDF() {
 
 async function descargarPDF() {
   if (!Object.keys(cart).length) return;
-  try { (await generarPDF()).save(nombrePDF()); }
+  try { (await generarPDF()).save(nombrePDF()); setTimeout(() => bajarArchivo(archivoZoho()), 400); }
   catch (e) { toast('No se pudo generar el PDF. Revisá tu conexión.'); }
 }
 
@@ -900,9 +898,12 @@ async function compartirPDF() {
     const file = new File([doc.output('blob')], nombrePDF(), { type: 'application/pdf' });
     const b = calcularPresupuesto();
     const texto = `Presupuesto ${CONFIG.empresa} — Total ${fmt(b.total)} ${conIva ? 'c/IVA' : 's/IVA'}`;
-    const data = { files: [file], title: nombrePDF(), text: texto };
+    // Junto con el PDF va el archivo para Zoho (.json; si el celular no lo acepta, .csv)
+    const puede = files => navigator.canShare && navigator.canShare({ files });
+    const files = [[file, archivoZoho('json')], [file, archivoZoho('csv')]].find(puede);
+    const data = { files, title: nombrePDF(), text: texto };
     setShareLabel(SHARE_LABEL);
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    if (files) {
       try { await navigator.share(data); }
       catch (e) {
         if (e.name === 'NotAllowedError') { pendiente = data; setShareLabel('PDF listo — tocá para compartir'); }
@@ -910,8 +911,9 @@ async function compartirPDF() {
       }
     } else {
       doc.save(nombrePDF());
-      toast('PDF descargado. Adjuntalo en el chat de WhatsApp 📎');
-      setTimeout(() => open('https://wa.me/?text=' + encodeURIComponent(texto + ' (te adjunto el PDF)'), '_blank'), 800);
+      setTimeout(() => bajarArchivo(archivoZoho()), 400);
+      toast('PDF y archivo de Zoho descargados. Adjuntá los dos en el chat de WhatsApp 📎');
+      setTimeout(() => open('https://wa.me/?text=' + encodeURIComponent(texto + ' (te adjunto el PDF)'), '_blank'), 1200);
     }
   } catch (e) {
     setShareLabel(SHARE_LABEL);
@@ -974,61 +976,39 @@ async function descargarLista() {
   }
 }
 
-async function descargarPresupuesto() {
-  const b = calcularPresupuesto();
-  if (!b.items.length) return;
-  try {
-    const X = await cargarXLSX();
-    const iva = conIva ? 'c/IVA' : 's/IVA';
-    const filas = [
-      [`Presupuesto — ${CONFIG.empresa}`],
-      [`Fecha: ${new Date().toLocaleDateString('es-AR')}`, '', '', `Precios ${iva}`, hayDescuento() ? etiquetaDto() : ''],
-      cliente ? [`Cliente: ${cliente.nombre}`, `CUIT ${cuitFmt(cliente.cuit)}`] : [],
-      [],
-      ['Código', 'Detalle', 'Cantidad', `Precio unitario ${iva}`, `Subtotal ${iva}`],
-      ...b.items.map(i => [i.p.codigo, i.p.nombre, i.qty, i.p.precio ? r2(i.unit) : 'Consultar', i.p.precio ? r2(i.sub) : 'Consultar']),
-      [],
-    ];
-    if (b.totalLista - b.total > 0.5) filas.push(['', '', '', 'Subtotal lista', r2(b.totalLista)], ['', '', '', etiquetaDto(), -r2(b.totalLista - b.total)]);
-    filas.push(['', '', '', 'TOTAL', r2(b.total)], [], ['Presupuesto orientativo. Precios sujetos a confirmación y disponibilidad de stock.']);
-    const ws = X.utils.aoa_to_sheet(filas);
-    ws['!cols'] = [{ wch: 10 }, { wch: 55 }, { wch: 10 }, { wch: 22 }, { wch: 18 }];
-    const wb = X.utils.book_new();
-    X.utils.book_append_sheet(wb, ws, 'Presupuesto');
-    X.writeFile(wb, `Presupuesto Ambito ${fechaArchivo()}.xlsx`);
-  } catch (e) {
-    toast('No se pudo generar el Excel. Revisá tu conexión.');
-  }
-}
-
 // ============================================================
-// Archivo .json para crear la Orden de Venta en Zoho (botón en Contactos)
+// Archivo para crear la Orden de Venta en Zoho (viaja siempre junto con el PDF)
 // precio = unitario CON IVA y con el descuento aplicado, sin importar el selector c/IVA - s/IVA
 // ============================================================
-function descargarZoho() {
-  const b = calcularPresupuesto();
-  if (!b.items.length) return;
-  const d = new Date(), z = n => String(n).padStart(2, '0');
-  const ymd = `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}`;
-  const items = b.items.filter(i => i.p.precio).map(i => {
+function datosZoho() {
+  const d = new Date(), z = n => String(n).padStart(2, "0");
+  const items = calcularPresupuesto().items.filter(i => i.p.precio).map(i => {
     const it = { codigo: i.p.codigo, detalle: i.p.nombre, cantidad: i.qty, precio: r2(i.p.precio * (1 - dto / 100)) };
     const iva = r2((i.p.iva - 1) * 100);
     if (iva !== 21) it.iva = iva;   // solo en los productos que no son 21%
     return it;
   });
-  if (!items.length) return toast('Ningún producto tiene precio');
-  const json = {
-    presupuesto: `PRES-${ymd}-${z(d.getHours())}${z(d.getMinutes())}`,
+  return {
+    presupuesto: `PRES-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`,
     fecha: `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`,
     iva: 21,
     items,
   };
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' }));
-  a.download = `${json.presupuesto}.json`;
+}
+// Versión .json (la principal) y .csv (para los celulares que no dejan compartir .json)
+function archivoZoho(formato = "json") {
+  const z = datosZoho();
+  if (formato === "json")
+    return new File([JSON.stringify(z, null, 2)], z.presupuesto + ".json", { type: "application/json" });
+  const limpio = t => String(t).replace(/[",;\r\n]+/g, " ").trim();
+  const csv = ["codigo,detalle,cantidad,precio", ...z.items.map(i => [limpio(i.codigo), limpio(i.detalle), i.cantidad, i.precio].join(","))].join("\r\n");
+  return new File([csv], z.presupuesto + ".csv", { type: "text/csv" });
+}
+function bajarArchivo(file) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = file.name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  if (b.sinPrecio) toast('Los productos sin precio no se incluyeron');
 }
 
 // ============================================================
