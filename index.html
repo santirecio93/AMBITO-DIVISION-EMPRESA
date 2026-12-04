@@ -334,6 +334,7 @@
     <div class="cart-actions">
       <button class="cart-sec-btn" onclick="descargarPDF()">⬇ PDF</button>
       <button class="cart-sec-btn" onclick="descargarPresupuesto()">⬇ Excel</button>
+      <button class="cart-sec-btn" onclick="descargarZoho()" title="Archivo para crear la Orden de Venta en Zoho">⬇ Zoho</button>
       <button class="cart-sec-btn hidden" id="sendVendBtn" onclick="enviarAlVendedor()">Enviar al vendedor</button>
     </div>
   </div>
@@ -998,6 +999,36 @@ async function descargarPresupuesto() {
   } catch (e) {
     toast('No se pudo generar el Excel. Revisá tu conexión.');
   }
+}
+
+// ============================================================
+// Archivo .json para crear la Orden de Venta en Zoho (botón en Contactos)
+// precio = unitario CON IVA y con el descuento aplicado, sin importar el selector c/IVA - s/IVA
+// ============================================================
+function descargarZoho() {
+  const b = calcularPresupuesto();
+  if (!b.items.length) return;
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  const ymd = `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}`;
+  const items = b.items.filter(i => i.p.precio).map(i => {
+    const it = { codigo: i.p.codigo, detalle: i.p.nombre, cantidad: i.qty, precio: r2(i.p.precio * (1 - dto / 100)) };
+    const iva = r2((i.p.iva - 1) * 100);
+    if (iva !== 21) it.iva = iva;   // solo en los productos que no son 21%
+    return it;
+  });
+  if (!items.length) return toast('Ningún producto tiene precio');
+  const json = {
+    presupuesto: `PRES-${ymd}-${z(d.getHours())}${z(d.getMinutes())}`,
+    fecha: `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`,
+    iva: 21,
+    items,
+  };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' }));
+  a.download = `${json.presupuesto}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  if (b.sinPrecio) toast('Los productos sin precio no se incluyeron');
 }
 
 // ============================================================
